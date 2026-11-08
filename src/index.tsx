@@ -267,8 +267,8 @@ function Content() {
               })}
               <PanelSectionRow>
                 <div>
-                  Speeds never drop as temperature rises, and stay at least 40% from 75 °C, 70% from 85 °C
-                  and 100% at 94 °C. The firmware changes fan speed slowly, so a new curve can take a while to settle.
+                  Speeds never drop as temperature rises, and the last point is at least 60%. The firmware
+                  changes fan speed slowly, so a new curve can take a while to settle.
                 </div>
               </PanelSectionRow>
             </>

@@ -50,16 +50,30 @@ FLAGS = ("link_motors", "link_sticks", "link_triggers", "fan_link")
 
 # Fan curves: speed in percent at fixed temperatures, one curve per fan
 # (pwm1 is the CPU fan, pwm2 the GPU fan). pwm values in sysfs are 0-255.
-FAN_TEMPS = [40, 50, 60, 68, 75, 82, 88, 94]
+# The temperatures are the firmware's own curve points, which end at 69 °C,
+# extended so a curve can keep rising past that.
+FAN_TEMPS = [33, 42, 50, 56, 62, 69, 75, 80]
+# The firmware curve (Performance profile) is cpu 4 16 28 41 49 61 and
+# gpu 7 14 22 40 58 77 up to 69 °C. Balanced follows it, Quiet stays below and
+# Cool above.
 FAN_PRESETS = {
-    "quiet": [0, 0, 22, 32, 45, 62, 85, 100],
-    "balanced": [15, 22, 32, 45, 58, 75, 92, 100],
-    "cool": [25, 35, 48, 62, 76, 90, 100, 100],
+    "quiet": {
+        "cpu": [0, 0, 20, 30, 38, 50, 60, 70],
+        "gpu": [0, 0, 16, 30, 45, 62, 70, 80],
+    },
+    "balanced": {
+        "cpu": [4, 16, 28, 41, 49, 61, 75, 90],
+        "gpu": [7, 14, 22, 40, 58, 77, 85, 95],
+    },
+    "cool": {
+        "cpu": [20, 30, 42, 55, 65, 80, 95, 100],
+        "gpu": [20, 28, 38, 55, 72, 90, 100, 100],
+    },
 }
 FAN_MODES = ("firmware", "quiet", "balanced", "cool", "custom")
 FAN_NAMES = {1: "cpu", 2: "gpu"}
-# (temperature, minimum percent) floors no curve may go below
-FAN_SAFETY_FLOORS = [(75, 40), (85, 70), (94, 100)]
+# Lowest speed a curve may end on
+FAN_MIN_TOP_PERCENT = 60
 # Firmware fan curve enable values
 FAN_ENABLE_CUSTOM = 1
 FAN_ENABLE_FIRMWARE_RESET = 3
@@ -82,8 +96,8 @@ DEFAULT_SETTINGS = {
     "link_triggers": True,
     "fan_mode": "firmware",
     "fan_link": True,
-    "fan_custom_cpu": list(FAN_PRESETS["balanced"]),
-    "fan_custom_gpu": list(FAN_PRESETS["balanced"]),
+    "fan_custom_cpu": list(FAN_PRESETS["balanced"]["cpu"]),
+    "fan_custom_gpu": list(FAN_PRESETS["balanced"]["gpu"]),
 }
 CONTROLLER_DEFAULT_KEYS = [k for k in RANGES if k.startswith(("stick_", "trigger_"))]
 
@@ -169,15 +183,13 @@ def read_int(path: str):
 
 
 def safe_fan_curve(percents) -> list:
+    """Clamp a curve to 0-100%, never decreasing, ending at FAN_MIN_TOP_PERCENT or more."""
+    padded = list(percents)[: len(FAN_TEMPS)] + [100] * (len(FAN_TEMPS) - len(percents))
     curve = []
-    for temp, value in zip(FAN_TEMPS, list(percents) + [100] * len(FAN_TEMPS)):
+    for value in padded:
         value = max(0, min(100, int(value)))
-        for floor_temp, floor in FAN_SAFETY_FLOORS:
-            if temp >= floor_temp:
-                value = max(value, floor)
-        if curve:
-            value = max(value, curve[-1])
-        curve.append(value)
+        curve.append(max(value, curve[-1]) if curve else value)
+    curve[-1] = max(curve[-1], FAN_MIN_TOP_PERCENT)
     return curve
 
 
@@ -275,7 +287,7 @@ class Plugin:
     def _fan_curve(self, fan: int) -> list:
         mode = self.settings["fan_mode"]
         if mode in FAN_PRESETS:
-            return list(FAN_PRESETS[mode])
+            return list(FAN_PRESETS[mode][FAN_NAMES[fan]])
         name = "cpu" if self.settings["fan_link"] else FAN_NAMES[fan]
         return safe_fan_curve(self.settings[f"fan_custom_{name}"])
 
