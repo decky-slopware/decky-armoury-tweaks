@@ -268,7 +268,7 @@ function Content() {
               <PanelSectionRow>
                 <div>
                   Speeds never drop as temperature rises, and stay at least 40% from 75 °C, 70% from 85 °C
-                  and 100% at 94 °C.
+                  and 100% at 94 °C. The firmware keeps the fans at its idle speed below about 30%.
                 </div>
               </PanelSectionRow>
             </>

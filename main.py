@@ -52,7 +52,7 @@ FLAGS = ("link_motors", "link_sticks", "link_triggers", "fan_link")
 # (pwm1 is the CPU fan, pwm2 the GPU fan). pwm values in sysfs are 0-255.
 FAN_TEMPS = [40, 50, 60, 68, 75, 82, 88, 94]
 FAN_PRESETS = {
-    "quiet": [10, 15, 22, 32, 45, 62, 85, 100],
+    "quiet": [0, 0, 22, 32, 45, 62, 85, 100],
     "balanced": [15, 22, 32, 45, 58, 75, 92, 100],
     "cool": [25, 35, 48, 62, 76, 90, 100, 100],
 }
