@@ -134,7 +134,8 @@ class Plugin:
         decky.logger.warning(f"Giving up applying vibration intensity ({reason})")
 
     async def _watch(self) -> None:
-        last_device = None
+        device = find_config_device()
+        last_device = device["node"] if device else None
         last_suspends = suspend_count()
         since_apply = 0.0
         while True:
