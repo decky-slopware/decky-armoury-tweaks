@@ -88,7 +88,7 @@ DEFAULT_SETTINGS = {
 CONTROLLER_DEFAULT_KEYS = [k for k in RANGES if k.startswith(("stick_", "trigger_"))]
 
 REAPPLY_INTERVAL = 30.0
-WATCH_INTERVAL = 2.0
+WATCH_INTERVAL = 10.0
 APPLY_RETRIES = 5
 # InputPlumber reapplies the kernel's cached MCU config shortly after resume
 RESUME_REAPPLY_DELAYS = (1.0, 4.0, 5.0)
