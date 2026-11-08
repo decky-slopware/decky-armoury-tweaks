@@ -15,7 +15,7 @@ type Side = "left" | "right";
 interface State {
   available: boolean;
   boot_sound: boolean | null;
-  ranges: Record<string, [number, number]>;
+  ranges?: Record<string, [number, number]>;
   link_motors: boolean;
   link_sticks: boolean;
   link_triggers: boolean;
@@ -31,6 +31,7 @@ const testRumble = callable<[], boolean>("test_rumble");
 // Inner deadzones are kept below outer ones, so each slider only covers its half
 const INNER_MAX = 40;
 const OUTER_MIN = 60;
+const ANTI_DEADZONE_MAX = 32;
 
 function Content() {
   const [state, setState] = useState<State | null>(null);
@@ -48,6 +49,17 @@ function Content() {
       <PanelSection>
         <PanelSectionRow>
           <div>No ROG Ally controller found.</div>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  // A backend from an older version is still running until Decky restarts
+  if (state.ranges === undefined) {
+    return (
+      <PanelSection>
+        <PanelSectionRow>
+          <div>Armoury Tweaks was updated. Restart Steam to finish updating.</div>
         </PanelSectionRow>
       </PanelSection>
     );
@@ -145,7 +157,7 @@ function Content() {
         {linkToggle("link_sticks", "Same for both sticks", ["stick_inner", "stick_outer", "stick_anti"])}
         {pairSlider("stick_inner", state.link_sticks, "Inner deadzone", 0, INNER_MAX, 1)}
         {pairSlider("stick_outer", state.link_sticks, "Outer deadzone", OUTER_MIN, 100, 1)}
-        {pairSlider("stick_anti", state.link_sticks, "Anti-deadzone", 0, state.ranges["stick_anti_left"][1], 1)}
+        {pairSlider("stick_anti", state.link_sticks, "Anti-deadzone", 0, state.ranges["stick_anti_left"]?.[1] ?? ANTI_DEADZONE_MAX, 1)}
       </PanelSection>
 
       <PanelSection title="Triggers">
