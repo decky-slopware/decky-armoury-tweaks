@@ -1,0 +1,11 @@
+{
+  "name": "Armoury Tweaks",
+  "author": "griffi-gh",
+  "flags": ["root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["rog-ally", "rog-ally-x", "vibration", "root"],
+    "description": "Armoury Crate style tweaks for ASUS ROG Ally handhelds, starting with per-motor vibration intensity.",
+    "image": ""
+  }
+}
