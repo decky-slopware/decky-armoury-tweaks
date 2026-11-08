@@ -2,6 +2,7 @@ import asyncio
 import fcntl
 import glob
 import json
+import math
 import os
 
 import decky
@@ -12,6 +13,9 @@ CONFIG_ATTR_GLOB = "/sys/bus/hid/devices/0003:0B05:*/vibration_intensity"
 # Gamepad interface that accepts rumble output reports
 GAMEPAD_INTERFACE = ":1.5"
 BOOT_SOUND_ATTR = "/sys/class/firmware-attributes/asus-armoury/attributes/boot_sound/current_value"
+FAN_CURVE_HWMON = "asus_custom_fan_curve"
+FAN_RPM_HWMON = "asus"
+CPU_TEMP_HWMON = "k10temp"
 
 MCU_REPORT_ID = 0x5A
 MCU_CODE_PAGE = 0xD1
@@ -42,7 +46,23 @@ RANGES = {
     "trigger_outer_left": (0, 100),
     "trigger_outer_right": (0, 100),
 }
-FLAGS = ("link_motors", "link_sticks", "link_triggers")
+FLAGS = ("link_motors", "link_sticks", "link_triggers", "fan_link")
+
+# Fan curves: speed in percent at fixed temperatures, one curve per fan
+# (pwm1 is the CPU fan, pwm2 the GPU fan). pwm values in sysfs are 0-255.
+FAN_TEMPS = [40, 50, 60, 68, 75, 82, 88, 94]
+FAN_PRESETS = {
+    "quiet": [10, 15, 22, 32, 45, 62, 85, 100],
+    "balanced": [15, 22, 32, 45, 58, 75, 92, 100],
+    "cool": [25, 35, 48, 62, 76, 90, 100, 100],
+}
+FAN_MODES = ("firmware", "quiet", "balanced", "cool", "custom")
+FAN_NAMES = {1: "cpu", 2: "gpu"}
+# (temperature, minimum percent) floors no curve may go below
+FAN_SAFETY_FLOORS = [(75, 40), (85, 70), (94, 100)]
+# Firmware fan curve enable values
+FAN_ENABLE_CUSTOM = 1
+FAN_ENABLE_FIRMWARE_RESET = 3
 
 DEFAULT_SETTINGS = {
     "vibration_left": 100,
@@ -60,6 +80,10 @@ DEFAULT_SETTINGS = {
     "link_motors": True,
     "link_sticks": True,
     "link_triggers": True,
+    "fan_mode": "firmware",
+    "fan_link": True,
+    "fan_custom_cpu": list(FAN_PRESETS["balanced"]),
+    "fan_custom_gpu": list(FAN_PRESETS["balanced"]),
 }
 CONTROLLER_DEFAULT_KEYS = [k for k in RANGES if k.startswith(("stick_", "trigger_"))]
 
@@ -123,6 +147,43 @@ def write_sysfs(path: str, value: str) -> None:
             f.write(value)
     except OSError as e:
         decky.logger.warning(f"Writing {path} failed: {e}")
+
+
+def find_hwmon(name: str):
+    for path in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            with open(os.path.join(path, "name")) as f:
+                if f.read().strip() == name:
+                    return path
+        except OSError:
+            continue
+    return None
+
+
+def read_int(path: str):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def safe_fan_curve(percents) -> list:
+    curve = []
+    for temp, value in zip(FAN_TEMPS, list(percents) + [100] * len(FAN_TEMPS)):
+        value = max(0, min(100, int(value)))
+        for floor_temp, floor in FAN_SAFETY_FLOORS:
+            if temp >= floor_temp:
+                value = max(value, floor)
+        if curve:
+            value = max(value, curve[-1])
+        curve.append(value)
+    return curve
+
+
+def percent_to_pwm(percent: int) -> int:
+    # The kernel converts back with a floor, so round up to keep the percent
+    return min(255, math.ceil(percent * 255 / 100))
 
 
 def read_boot_sound():
@@ -211,6 +272,48 @@ class Plugin:
                 await asyncio.sleep(0.5 * (attempt + 1))
         decky.logger.warning(f"Giving up applying controller settings ({reason})")
 
+    def _fan_curve(self, fan: int) -> list:
+        mode = self.settings["fan_mode"]
+        if mode in FAN_PRESETS:
+            return list(FAN_PRESETS[mode])
+        name = "cpu" if self.settings["fan_link"] else FAN_NAMES[fan]
+        return safe_fan_curve(self.settings[f"fan_custom_{name}"])
+
+    def _ensure_fans(self, force: bool = False) -> None:
+        """Make the firmware use the selected fan curves, rewriting them only
+        when they were reset (thermal profile change, resume) or changed."""
+        hwmon = find_hwmon(FAN_CURVE_HWMON)
+        if hwmon is None:
+            return
+        for fan in FAN_NAMES:
+            enable_path = os.path.join(hwmon, f"pwm{fan}_enable")
+            enabled = read_int(enable_path)
+            if enabled is None:
+                continue
+            if self.settings["fan_mode"] == "firmware":
+                if enabled == FAN_ENABLE_CUSTOM:
+                    write_sysfs(enable_path, str(FAN_ENABLE_FIRMWARE_RESET))
+                    decky.logger.info(f"Restored the firmware curve for the {FAN_NAMES[fan]} fan")
+                continue
+
+            pwms = [percent_to_pwm(p) for p in self._fan_curve(fan)]
+            current_temps = [read_int(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_temp")) for i in range(1, 9)]
+            current_pwms = [read_int(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_pwm")) for i in range(1, 9)]
+            if not force and enabled == FAN_ENABLE_CUSTOM and current_temps == FAN_TEMPS and current_pwms == pwms:
+                continue
+            # Writing any point disables the custom curve, so enable it last
+            for i, (temp, pwm) in enumerate(zip(FAN_TEMPS, pwms), start=1):
+                write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_temp"), str(temp))
+                write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_pwm"), str(pwm))
+            write_sysfs(enable_path, str(FAN_ENABLE_CUSTOM))
+            decky.logger.info(f"Applied {self.settings['fan_mode']} curve to the {FAN_NAMES[fan]} fan")
+
+    def _ensure_fans_safely(self, force: bool = False) -> None:
+        try:
+            self._ensure_fans(force)
+        except Exception as e:
+            decky.logger.warning(f"Fan curve update failed: {e}")
+
     async def _watch(self) -> None:
         device = find_config_device()
         last_device = device["node"] if device else None
@@ -219,6 +322,7 @@ class Plugin:
         while True:
             await asyncio.sleep(WATCH_INTERVAL)
             since_apply += WATCH_INTERVAL
+            self._ensure_fans_safely()
             device = find_config_device()
             node = device["node"] if device else None
             suspends = suspend_count()
@@ -229,6 +333,9 @@ class Plugin:
                 for delay in RESUME_REAPPLY_DELAYS:
                     await asyncio.sleep(delay)
                     await self._apply_with_retry("resumed")
+                # The firmware may drop the curve in sleep while the kernel
+                # still reports it as enabled
+                self._ensure_fans_safely(force=True)
                 since_apply = 0.0
             elif node is not None and since_apply >= REAPPLY_INTERVAL:
                 await self._apply_with_retry("periodic")
@@ -241,7 +348,22 @@ class Plugin:
         state["available"] = find_config_device() is not None
         state["boot_sound"] = read_boot_sound()
         state["ranges"] = RANGES
+        state["fans_available"] = find_hwmon(FAN_CURVE_HWMON) is not None
+        state["fan_temps"] = FAN_TEMPS
+        state["fan_presets"] = FAN_PRESETS
+        state["fan_custom_cpu"] = safe_fan_curve(self.settings["fan_custom_cpu"])
+        state["fan_custom_gpu"] = safe_fan_curve(self.settings["fan_custom_gpu"])
         return state
+
+    async def get_fans(self) -> dict:
+        rpm_hwmon = find_hwmon(FAN_RPM_HWMON)
+        temp_hwmon = find_hwmon(CPU_TEMP_HWMON)
+        fans = {}
+        if rpm_hwmon is not None:
+            for fan, name in FAN_NAMES.items():
+                fans[name] = read_int(os.path.join(rpm_hwmon, f"fan{fan}_input"))
+        temp = read_int(os.path.join(temp_hwmon, "temp1_input")) if temp_hwmon else None
+        return {"rpm": fans, "temp": None if temp is None else round(temp / 1000)}
 
     async def update(self, changes: dict) -> dict:
         for key, value in changes.items():
@@ -250,10 +372,17 @@ class Plugin:
                 self.settings[key] = max(low, min(high, int(value)))
             elif key in FLAGS:
                 self.settings[key] = bool(value)
+            elif key == "fan_mode" and value in FAN_MODES:
+                self.settings[key] = value
+            elif key in ("fan_custom_cpu", "fan_custom_gpu"):
+                self.settings[key] = safe_fan_curve(value)
             else:
                 decky.logger.warning(f"Ignoring unknown setting {key}")
         self._save_settings()
-        await self._apply_with_retry("changed")
+        if any(key.startswith("fan_") for key in changes):
+            self._ensure_fans_safely()
+        if any(not key.startswith("fan_") for key in changes):
+            await self._apply_with_retry("changed")
         return await self.get_state()
 
     async def reset_controller(self) -> dict:
@@ -279,6 +408,7 @@ class Plugin:
     async def _main(self):
         self._load_settings()
         await self._apply_with_retry("startup")
+        self._ensure_fans_safely()
         self.watch_task = asyncio.get_event_loop().create_task(self._watch())
 
     async def _unload(self):
@@ -296,3 +426,4 @@ class Plugin:
             self._apply_controller()
         except OSError as e:
             decky.logger.warning(f"Could not restore default controller settings: {e}")
+        self._ensure_fans_safely()

@@ -1,5 +1,6 @@
 import {
   ButtonItem,
+  DropdownItem,
   PanelSection,
   PanelSectionRow,
   SliderField,
@@ -19,19 +20,71 @@ interface State {
   link_motors: boolean;
   link_sticks: boolean;
   link_triggers: boolean;
+  fans_available?: boolean;
+  fan_mode?: string;
+  fan_link?: boolean;
+  fan_temps?: number[];
+  fan_custom_cpu?: number[];
+  fan_custom_gpu?: number[];
   [key: string]: unknown;
 }
 
+interface FanStatus {
+  rpm: Record<string, number | null>;
+  temp: number | null;
+}
+
+type Changes = Record<string, number | boolean | string | number[]>;
+
 const getState = callable<[], State>("get_state");
-const updateSettings = callable<[changes: Record<string, number | boolean>], State>("update");
+const updateSettings = callable<[changes: Changes], State>("update");
 const resetController = callable<[], State>("reset_controller");
 const setBootSound = callable<[enabled: boolean], State>("set_boot_sound");
 const testRumble = callable<[], boolean>("test_rumble");
+const getFans = callable<[], FanStatus>("get_fans");
+
+const FAN_MODES = [
+  { data: "firmware", label: "Firmware default" },
+  { data: "quiet", label: "Quiet" },
+  { data: "balanced", label: "Balanced" },
+  { data: "cool", label: "Cool" },
+  { data: "custom", label: "Custom" },
+];
 
 // Inner deadzones are kept below outer ones, so each slider only covers its half
 const INNER_MAX = 40;
 const OUTER_MIN = 60;
 const ANTI_DEADZONE_MAX = 32;
+const FAN_POLL_MS = 2000;
+
+function FanReadout() {
+  const [status, setStatus] = useState<FanStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const result = await getFans();
+      if (active) setStatus(result);
+    };
+    poll();
+    const timer = setInterval(poll, FAN_POLL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  if (status === null) return null;
+  const rpm = (name: string) => (status.rpm[name] == null ? "–" : `${status.rpm[name]} rpm`);
+  return (
+    <PanelSectionRow>
+      <div>
+        CPU fan {rpm("cpu")} · GPU fan {rpm("gpu")}
+        {status.temp !== null && ` · ${status.temp} °C`}
+      </div>
+    </PanelSectionRow>
+  );
+}
 
 function Content() {
   const [state, setState] = useState<State | null>(null);
@@ -67,7 +120,7 @@ function Content() {
 
   const num = (key: string) => state[key] as number;
 
-  const update = async (changes: Record<string, number | boolean>) => {
+  const update = async (changes: Changes) => {
     setState({ ...state, ...changes });
     setState(await updateSettings(changes));
   };
@@ -119,7 +172,7 @@ function Content() {
         label={label}
         checked={state[flag] as boolean}
         onChange={(linked) => {
-          const changes: Record<string, number | boolean> = { [flag]: linked };
+          const changes: Changes = { [flag]: linked };
           if (linked) {
             for (const prefix of prefixes) {
               changes[`${prefix}_right`] = num(`${prefix}_left`);
@@ -170,6 +223,58 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+
+      {state.fans_available && (
+        <PanelSection title="Fans">
+          <FanReadout />
+          <PanelSectionRow>
+            <DropdownItem
+              label="Fan curve"
+              rgOptions={FAN_MODES}
+              selectedOption={state.fan_mode}
+              onChange={(option) => update({ fan_mode: option.data as string })}
+            />
+          </PanelSectionRow>
+          {state.fan_mode === "custom" && (
+            <>
+              <PanelSectionRow>
+                <ToggleField
+                  label="Same curve for both fans"
+                  checked={state.fan_link ?? true}
+                  onChange={(linked) => update({ fan_link: linked })}
+                />
+              </PanelSectionRow>
+              {(state.fan_link ? ["cpu"] : ["cpu", "gpu"]).map((fan) => {
+                const key = `fan_custom_${fan}`;
+                const curve = (state[key] as number[]) ?? [];
+                return (state.fan_temps ?? []).map((temp, index) => (
+                  <PanelSectionRow key={`${fan}_${temp}`}>
+                    <SliderField
+                      label={state.fan_link ? `${temp} °C` : `${fan.toUpperCase()} fan, ${temp} °C`}
+                      value={curve[index]}
+                      min={0}
+                      max={100}
+                      step={5}
+                      showValue
+                      onChange={(value) => {
+                        const next = [...curve];
+                        next[index] = value;
+                        update({ [key]: next });
+                      }}
+                    />
+                  </PanelSectionRow>
+                ));
+              })}
+              <PanelSectionRow>
+                <div>
+                  Speeds never drop as temperature rises, and stay at least 40% from 75 °C, 70% from 85 °C
+                  and 100% at 94 °C.
+                </div>
+              </PanelSectionRow>
+            </>
+          )}
+        </PanelSection>
+      )}
 
       {state.boot_sound !== null && (
         <PanelSection title="System">
