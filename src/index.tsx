@@ -32,8 +32,6 @@ interface State {
 interface FanStatus {
   rpm: Record<string, number | null>;
   temp: number | null;
-  tdp: number | null;
-  tdp_preset: string;
 }
 
 type Changes = Record<string, number | boolean | string | number[]>;
@@ -47,9 +45,6 @@ const getFans = callable<[], FanStatus>("get_fans");
 
 const FAN_MODES = [
   { data: "firmware", label: "Firmware default" },
-  { data: "auto_tdp", label: "Match TDP (ASUS curves)" },
-  { data: "asus_silent", label: "ASUS Silent" },
-  { data: "asus_performance", label: "ASUS Performance" },
   { data: "asus_turbo", label: "ASUS Turbo" },
   { data: "custom", label: "Custom" },
 ];
@@ -60,7 +55,7 @@ const OUTER_MIN = 60;
 const ANTI_DEADZONE_MAX = 32;
 const FAN_POLL_MS = 2000;
 
-function FanReadout({ showTdp }: { showTdp: boolean }) {
+function FanReadout() {
   const [status, setStatus] = useState<FanStatus | null>(null);
 
   useEffect(() => {
@@ -79,17 +74,11 @@ function FanReadout({ showTdp }: { showTdp: boolean }) {
 
   if (status === null) return null;
   const rpm = (name: string) => (status.rpm[name] == null ? "–" : `${status.rpm[name]} rpm`);
-  const preset = FAN_MODES.find((mode) => mode.data === status.tdp_preset)?.label ?? status.tdp_preset;
   return (
     <PanelSectionRow>
       <div>
         CPU fan {rpm("cpu")} · GPU fan {rpm("gpu")}
         {status.temp !== null && ` · ${status.temp} °C`}
-        {showTdp && (
-          <div>
-            Using {preset} for {status.tdp ?? "?"} W
-          </div>
-        )}
       </div>
     </PanelSectionRow>
   );
@@ -235,7 +224,7 @@ function Content() {
 
       {state.fans_available && (
         <PanelSection title="Fans">
-          <FanReadout showTdp={state.fan_mode === "auto_tdp"} />
+          <FanReadout />
           <PanelSectionRow>
             <DropdownItem
               label="Fan curve"
@@ -244,6 +233,11 @@ function Content() {
               onChange={(option) => update({ fan_mode: option.data as string })}
             />
           </PanelSectionRow>
+          {state.fan_mode === "firmware" && (
+            <PanelSectionRow>
+              <div>The firmware uses the ASUS curve of the current thermal mode.</div>
+            </PanelSectionRow>
+          )}
           {state.fan_mode === "custom" && (
             <>
               <PanelSectionRow>

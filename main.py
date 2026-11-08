@@ -13,8 +13,6 @@ CONFIG_ATTR_GLOB = "/sys/bus/hid/devices/0003:0B05:*/vibration_intensity"
 # Gamepad interface that accepts rumble output reports
 GAMEPAD_INTERFACE = ":1.5"
 BOOT_SOUND_ATTR = "/sys/class/firmware-attributes/asus-armoury/attributes/boot_sound/current_value"
-# Sustained power limit (W), set by SimpleDeckyTDP
-TDP_ATTR = "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value"
 FAN_CURVE_HWMON = "asus_custom_fan_curve"
 FAN_RPM_HWMON = "asus"
 CPU_TEMP_HWMON = "k10temp"
@@ -52,31 +50,19 @@ FLAGS = ("link_motors", "link_sticks", "link_triggers", "fan_link")
 
 # Fan curves: speed in percent per temperature point, one curve per fan
 # (pwm1 is the CPU fan, pwm2 the GPU fan). pwm values in sysfs are 0-255.
-# The presets are the BIOS curves of the ASUS thermal modes (Silent is
-# throttle_thermal_policy 2, Performance 0, Turbo 1), read from an Ally X.
+# ASUS Turbo is the BIOS curve of throttle_thermal_policy 1, read from an
+# Ally X. The Silent and Performance BIOS curves end at 43 and 51 °C, below the
+# firmware's sensor reading even at idle, and the fans run at full speed past
+# a custom curve's last point, so they can't be used as custom curves. With
+# "firmware" the firmware uses the real curve of the current thermal mode.
 FAN_PRESETS = {
-    "asus_silent": {
-        "temps": [33, 39, 43, 43, 43, 43, 43, 43],
-        "cpu": [1, 5, 9, 9, 9, 9, 9, 9],
-        "gpu": [1, 12, 23, 30, 30, 30, 30, 30],
-    },
-    "asus_performance": {
-        "temps": [33, 41, 44, 46, 51, 51, 51, 51],
-        "cpu": [1, 5, 9, 17, 17, 17, 17, 17],
-        "gpu": [1, 8, 15, 26, 37, 37, 37, 37],
-    },
     "asus_turbo": {
         "temps": [33, 42, 50, 56, 62, 69, 69, 69],
         "cpu": [5, 17, 29, 42, 50, 62, 62, 62],
         "gpu": [8, 15, 23, 41, 59, 78, 78, 78],
     },
 }
-FAN_MODES = ("firmware", "auto_tdp", "asus_silent", "asus_performance", "asus_turbo", "custom")
-# Match TDP mode: the ASUS curve for the mode closest to the sustained power
-# limit. The Ally X modes run at about 13 W (Silent), 17 W (Performance) and
-# 25-30 W (Turbo), so these are the midpoints: (below this many W, preset).
-FAN_TDP_PRESETS = [(15, "asus_silent"), (21, "asus_performance")]
-FAN_TDP_FALLBACK = "asus_turbo"
+FAN_MODES = ("firmware", "asus_turbo", "custom")
 # Custom curves use the Turbo points, extended so they can keep rising past 69 °C
 FAN_TEMPS = [33, 42, 50, 56, 62, 69, 75, 80]
 FAN_CUSTOM_DEFAULT = {
@@ -305,19 +291,9 @@ class Plugin:
                 await asyncio.sleep(0.5 * (attempt + 1))
         decky.logger.warning(f"Giving up applying controller settings ({reason})")
 
-    def _tdp_preset(self) -> str:
-        tdp = read_int(TDP_ATTR)
-        if tdp is not None:
-            for limit, preset in FAN_TDP_PRESETS:
-                if tdp < limit:
-                    return preset
-        return FAN_TDP_FALLBACK
-
     def _fan_curve(self, fan: int):
         """Temperatures and speeds in percent of the selected curve for a fan."""
         mode = self.settings["fan_mode"]
-        if mode == "auto_tdp":
-            mode = self._tdp_preset()
         if mode in FAN_PRESETS:
             preset = FAN_PRESETS[mode]
             return preset["temps"], preset[FAN_NAMES[fan]]
@@ -331,13 +307,6 @@ class Plugin:
         hwmon = find_hwmon(FAN_CURVE_HWMON)
         if hwmon is None:
             return
-        label = self.settings["fan_mode"]
-        if label == "auto_tdp":
-            preset = self._tdp_preset()
-            if preset != getattr(self, "auto_preset", None):
-                force = True
-            self.auto_preset = preset
-            label = f"auto_tdp ({preset}, {read_int(TDP_ATTR)} W)"
         for fan in FAN_NAMES:
             enable_path = os.path.join(hwmon, f"pwm{fan}_enable")
             enabled = read_int(enable_path)
@@ -358,7 +327,7 @@ class Plugin:
                 write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_temp"), str(temp))
                 write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_pwm"), str(pwm))
             write_sysfs(enable_path, str(FAN_ENABLE_CUSTOM))
-            decky.logger.info(f"Applied {label} curve to the {FAN_NAMES[fan]} fan")
+            decky.logger.info(f"Applied {self.settings['fan_mode']} curve to the {FAN_NAMES[fan]} fan")
 
     def _ensure_fans_safely(self, force: bool = False) -> None:
         try:
@@ -408,12 +377,7 @@ class Plugin:
             for fan, name in FAN_NAMES.items():
                 fans[name] = read_int(os.path.join(rpm_hwmon, f"fan{fan}_input"))
         temp = read_int(os.path.join(temp_hwmon, "temp1_input")) if temp_hwmon else None
-        return {
-            "rpm": fans,
-            "temp": None if temp is None else round(temp / 1000),
-            "tdp": read_int(TDP_ATTR),
-            "tdp_preset": self._tdp_preset(),
-        }
+        return {"rpm": fans, "temp": None if temp is None else round(temp / 1000)}
 
     async def update(self, changes: dict) -> dict:
         for key, value in changes.items():
