@@ -101,7 +101,6 @@ DEFAULT_SETTINGS = {
 }
 CONTROLLER_DEFAULT_KEYS = [k for k in RANGES if k.startswith(("stick_", "trigger_"))]
 
-REAPPLY_INTERVAL = 30.0
 WATCH_INTERVAL = 10.0
 APPLY_RETRIES = 5
 # InputPlumber reapplies the kernel's cached MCU config shortly after resume
@@ -163,14 +162,25 @@ def write_sysfs(path: str, value: str) -> None:
         decky.logger.warning(f"Writing {path} failed: {e}")
 
 
+_hwmon_cache = {}
+
+
+def _hwmon_name(path: str):
+    try:
+        with open(os.path.join(path, "name")) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
 def find_hwmon(name: str):
+    cached = _hwmon_cache.get(name)
+    if cached is not None and _hwmon_name(cached) == name:
+        return cached
     for path in glob.glob("/sys/class/hwmon/hwmon*"):
-        try:
-            with open(os.path.join(path, "name")) as f:
-                if f.read().strip() == name:
-                    return path
-        except OSError:
-            continue
+        if _hwmon_name(path) == name:
+            _hwmon_cache[name] = path
+            return path
     return None
 
 
@@ -292,8 +302,9 @@ class Plugin:
         return safe_fan_curve(self.settings[f"fan_custom_{name}"])
 
     def _ensure_fans(self, force: bool = False) -> None:
-        """Make the firmware use the selected fan curves, rewriting them only
-        when they were reset (thermal profile change, resume) or changed."""
+        """Make the firmware use the selected fan curves. Without force this
+        only checks the enable flags, which the kernel clears when it resets a
+        curve (e.g. on a thermal profile change)."""
         hwmon = find_hwmon(FAN_CURVE_HWMON)
         if hwmon is None:
             return
@@ -308,11 +319,9 @@ class Plugin:
                     decky.logger.info(f"Restored the firmware curve for the {FAN_NAMES[fan]} fan")
                 continue
 
-            pwms = [percent_to_pwm(p) for p in self._fan_curve(fan)]
-            current_temps = [read_int(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_temp")) for i in range(1, 9)]
-            current_pwms = [read_int(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_pwm")) for i in range(1, 9)]
-            if not force and enabled == FAN_ENABLE_CUSTOM and current_temps == FAN_TEMPS and current_pwms == pwms:
+            if not force and enabled == FAN_ENABLE_CUSTOM:
                 continue
+            pwms = [percent_to_pwm(p) for p in self._fan_curve(fan)]
             # Writing any point disables the custom curve, so enable it last
             for i, (temp, pwm) in enumerate(zip(FAN_TEMPS, pwms), start=1):
                 write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_temp"), str(temp))
@@ -330,17 +339,14 @@ class Plugin:
         device = find_config_device()
         last_device = device["node"] if device else None
         last_suspends = suspend_count()
-        since_apply = 0.0
         while True:
             await asyncio.sleep(WATCH_INTERVAL)
-            since_apply += WATCH_INTERVAL
             self._ensure_fans_safely()
             device = find_config_device()
             node = device["node"] if device else None
             suspends = suspend_count()
             if node != last_device and node is not None:
                 await self._apply_with_retry("controller connected")
-                since_apply = 0.0
             elif suspends != last_suspends:
                 for delay in RESUME_REAPPLY_DELAYS:
                     await asyncio.sleep(delay)
@@ -348,10 +354,6 @@ class Plugin:
                 # The firmware may drop the curve in sleep while the kernel
                 # still reports it as enabled
                 self._ensure_fans_safely(force=True)
-                since_apply = 0.0
-            elif node is not None and since_apply >= REAPPLY_INTERVAL:
-                await self._apply_with_retry("periodic")
-                since_apply = 0.0
             last_device = node
             last_suspends = suspends
 
@@ -392,7 +394,7 @@ class Plugin:
                 decky.logger.warning(f"Ignoring unknown setting {key}")
         self._save_settings()
         if any(key.startswith("fan_") for key in changes):
-            self._ensure_fans_safely()
+            self._ensure_fans_safely(force=True)
         if any(not key.startswith("fan_") for key in changes):
             await self._apply_with_retry("changed")
         return await self.get_state()
@@ -420,7 +422,7 @@ class Plugin:
     async def _main(self):
         self._load_settings()
         await self._apply_with_retry("startup")
-        self._ensure_fans_safely()
+        self._ensure_fans_safely(force=True)
         self.watch_task = asyncio.get_event_loop().create_task(self._watch())
 
     async def _unload(self):
