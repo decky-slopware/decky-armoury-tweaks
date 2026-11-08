@@ -285,6 +285,10 @@ class Plugin:
         task = getattr(self, "watch_task", None)
         if task is not None:
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     async def _uninstall(self):
         self.settings = dict(DEFAULT_SETTINGS)
