@@ -45,9 +45,9 @@ const getFans = callable<[], FanStatus>("get_fans");
 
 const FAN_MODES = [
   { data: "firmware", label: "Firmware default" },
-  { data: "quiet", label: "Quiet" },
-  { data: "balanced", label: "Balanced" },
-  { data: "cool", label: "Cool" },
+  { data: "asus_silent", label: "ASUS Silent" },
+  { data: "asus_performance", label: "ASUS Performance" },
+  { data: "asus_turbo", label: "ASUS Turbo" },
   { data: "custom", label: "Custom" },
 ];
 

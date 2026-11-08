@@ -48,31 +48,36 @@ RANGES = {
 }
 FLAGS = ("link_motors", "link_sticks", "link_triggers", "fan_link")
 
-# Fan curves: speed in percent at fixed temperatures, one curve per fan
+# Fan curves: speed in percent per temperature point, one curve per fan
 # (pwm1 is the CPU fan, pwm2 the GPU fan). pwm values in sysfs are 0-255.
-# The temperatures are the firmware's own curve points, which end at 69 °C,
-# extended so a curve can keep rising past that.
-FAN_TEMPS = [33, 42, 50, 56, 62, 69, 75, 80]
-# The firmware curve (Performance profile) is cpu 4 16 28 41 49 61 and
-# gpu 7 14 22 40 58 77 up to 69 °C. Balanced follows it, Quiet stays below and
-# Cool above.
+# The presets are the BIOS curves of the ASUS thermal modes (Silent is
+# throttle_thermal_policy 2, Performance 0, Turbo 1), read from an Ally X.
 FAN_PRESETS = {
-    "quiet": {
-        "cpu": [0, 0, 20, 30, 38, 50, 60, 70],
-        "gpu": [0, 0, 16, 30, 45, 62, 70, 80],
+    "asus_silent": {
+        "temps": [33, 39, 43, 43, 43, 43, 43, 43],
+        "cpu": [1, 5, 9, 9, 9, 9, 9, 9],
+        "gpu": [1, 12, 23, 30, 30, 30, 30, 30],
     },
-    "balanced": {
-        "cpu": [4, 16, 28, 41, 49, 61, 75, 90],
-        "gpu": [7, 14, 22, 40, 58, 77, 85, 95],
+    "asus_performance": {
+        "temps": [33, 41, 44, 46, 51, 51, 51, 51],
+        "cpu": [1, 5, 9, 17, 17, 17, 17, 17],
+        "gpu": [1, 8, 15, 26, 37, 37, 37, 37],
     },
-    "cool": {
-        "cpu": [20, 30, 42, 55, 65, 80, 95, 100],
-        "gpu": [20, 28, 38, 55, 72, 90, 100, 100],
+    "asus_turbo": {
+        "temps": [33, 42, 50, 56, 62, 69, 69, 69],
+        "cpu": [5, 17, 29, 42, 50, 62, 62, 62],
+        "gpu": [8, 15, 23, 41, 59, 78, 78, 78],
     },
 }
-FAN_MODES = ("firmware", "quiet", "balanced", "cool", "custom")
+FAN_MODES = ("firmware", "asus_silent", "asus_performance", "asus_turbo", "custom")
+# Custom curves use the Turbo points, extended so they can keep rising past 69 °C
+FAN_TEMPS = [33, 42, 50, 56, 62, 69, 75, 80]
+FAN_CUSTOM_DEFAULT = {
+    "cpu": [5, 17, 29, 42, 50, 62, 75, 90],
+    "gpu": [8, 15, 23, 41, 59, 78, 85, 95],
+}
 FAN_NAMES = {1: "cpu", 2: "gpu"}
-# Lowest speed a curve may end on
+# Lowest speed a custom curve may end on
 FAN_MIN_TOP_PERCENT = 60
 # Firmware fan curve enable values
 FAN_ENABLE_CUSTOM = 1
@@ -96,8 +101,8 @@ DEFAULT_SETTINGS = {
     "link_triggers": True,
     "fan_mode": "firmware",
     "fan_link": True,
-    "fan_custom_cpu": list(FAN_PRESETS["balanced"]["cpu"]),
-    "fan_custom_gpu": list(FAN_PRESETS["balanced"]["gpu"]),
+    "fan_custom_cpu": list(FAN_CUSTOM_DEFAULT["cpu"]),
+    "fan_custom_gpu": list(FAN_CUSTOM_DEFAULT["gpu"]),
 }
 CONTROLLER_DEFAULT_KEYS = [k for k in RANGES if k.startswith(("stick_", "trigger_"))]
 
@@ -228,6 +233,8 @@ class Plugin:
             for key in DEFAULT_SETTINGS:
                 if key in saved:
                     self.settings[key] = saved[key]
+            if self.settings["fan_mode"] not in FAN_MODES:
+                self.settings["fan_mode"] = "firmware"
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
@@ -294,12 +301,14 @@ class Plugin:
                 await asyncio.sleep(0.5 * (attempt + 1))
         decky.logger.warning(f"Giving up applying controller settings ({reason})")
 
-    def _fan_curve(self, fan: int) -> list:
+    def _fan_curve(self, fan: int):
+        """Temperatures and speeds in percent of the selected curve for a fan."""
         mode = self.settings["fan_mode"]
         if mode in FAN_PRESETS:
-            return list(FAN_PRESETS[mode][FAN_NAMES[fan]])
+            preset = FAN_PRESETS[mode]
+            return preset["temps"], preset[FAN_NAMES[fan]]
         name = "cpu" if self.settings["fan_link"] else FAN_NAMES[fan]
-        return safe_fan_curve(self.settings[f"fan_custom_{name}"])
+        return FAN_TEMPS, safe_fan_curve(self.settings[f"fan_custom_{name}"])
 
     def _ensure_fans(self, force: bool = False) -> None:
         """Make the firmware use the selected fan curves. Without force this
@@ -321,9 +330,10 @@ class Plugin:
 
             if not force and enabled == FAN_ENABLE_CUSTOM:
                 continue
-            pwms = [percent_to_pwm(p) for p in self._fan_curve(fan)]
+            temps, percents = self._fan_curve(fan)
+            pwms = [percent_to_pwm(p) for p in percents]
             # Writing any point disables the custom curve, so enable it last
-            for i, (temp, pwm) in enumerate(zip(FAN_TEMPS, pwms), start=1):
+            for i, (temp, pwm) in enumerate(zip(temps, pwms), start=1):
                 write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_temp"), str(temp))
                 write_sysfs(os.path.join(hwmon, f"pwm{fan}_auto_point{i}_pwm"), str(pwm))
             write_sysfs(enable_path, str(FAN_ENABLE_CUSTOM))
